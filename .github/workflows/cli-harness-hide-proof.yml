@@ -1,0 +1,162 @@
+name: cli-harness-hide-proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: 2472b0cf223c48a1e92cdb688cf6d4e2bfe524a0
+  HEAD_SHA: 882b28b51f29402bbd0da9aa6a867ff83f64d4f9
+  TEST_FILE: apps/android/app/src/test/java/ai/openclaw/app/ui/chat/ChatTimelineTest.kt
+
+jobs:
+  green-head:
+    name: green (fix head, harness context hidden)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout fix head at exact SHA
+        uses: actions/checkout@v4
+        with:
+          repository: SunnyShu0925/openclaw
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify exact checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git log -1 --format='%H %an %s'
+          grep -n 'sourceTool == "cli_harness_context"' apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatTimeline.kt
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Android toolchain
+        id: android-toolchain
+        uses: ./.github/actions/setup-android-toolchain
+        with:
+          cache-mode: "off"
+          install-native-deps: "true"
+
+      - name: Run ChatTimelineTest on fix head
+        working-directory: apps/android
+        env:
+          JAVA_HOME: ${{ steps.android-toolchain.outputs.gradle-java-home }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:testPlayDebugUnitTest \
+            --tests 'ai.openclaw.app.ui.chat.ChatTimelineTest' \
+            2>&1 | tee "$RUNNER_TEMP/green-test.log"
+
+      - name: Summarize green results
+        if: always()
+        run: |
+          set -euo pipefail
+          report_dir=apps/android/app/build/test-results/testPlayDebugUnitTest
+          ls -la "$report_dir" || true
+          for f in "$report_dir"/TEST-*.xml; do
+            [ -f "$f" ] || continue
+            echo "== $f"; head -3 "$f"
+          done
+
+      - name: Upload green proof
+        if: always
+        uses: actions/upload-artifact@v4
+        with:
+          name: green-head-${{ github.run_id }}
+          path: |
+            apps/android/app/build/test-results/testPlayDebugUnitTest
+            apps/android/app/build/reports/tests/testPlayDebugUnitTest
+            ${{ runner.temp }}/green-test.log
+
+  red-base:
+    name: red (upstream base + same test, must fail on harness context)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout upstream base at exact SHA
+        uses: actions/checkout@v4
+        with:
+          repository: openclaw/openclaw
+          ref: ${{ env.BASE_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify exact checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git log -1 --format='%H %an %s'
+          if grep -q 'sourceTool == "cli_harness_context"' apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatTimeline.kt; then
+            echo "ERROR: base already contains the fix"; exit 1
+          fi
+
+      - name: Overlay updated test from fix head (production code untouched)
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 https://github.com/SunnyShu0925/openclaw.git "$HEAD_SHA"
+          git show "$HEAD_SHA:$TEST_FILE" > "$TEST_FILE"
+          echo "Overlaid test file: $TEST_FILE"
+          grep -n 'claudeHarnessContextIsHiddenButOtherInternalSystemNoticesRemain' "$TEST_FILE"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Android toolchain
+        id: android-toolchain
+        uses: ./.github/actions/setup-android-toolchain
+        with:
+          cache-mode: "off"
+          install-native-deps: "true"
+
+      - name: Run ChatTimelineTest on base, expect failure
+        working-directory: apps/android
+        env:
+          JAVA_HOME: ${{ steps.android-toolchain.outputs.gradle-java-home }}
+        run: |
+          set -euo pipefail
+          set +e
+          ./gradlew --no-daemon :app:testPlayDebugUnitTest \
+            --tests 'ai.openclaw.app.ui.chat.ChatTimelineTest' \
+            2>&1 | tee "$RUNNER_TEMP/red-test.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "gradle exit=$rc"
+          if [ "$rc" -eq 0 ]; then
+            echo "ERROR: test passed on base, expected failure"; exit 1
+          fi
+
+      - name: Summarize red results
+        if: always()
+        run: |
+          set -euo pipefail
+          report_dir=apps/android/app/build/test-results/testPlayDebugUnitTest
+          for f in "$report_dir"/TEST-*.xml; do
+            [ -f "$f" ] || continue
+            echo "== $f"; head -3 "$f"
+            grep -n -A4 'cliHarnessContextIsHidden' "$f" || true
+          done
+
+      - name: Upload red proof
+        if: always
+        uses: actions/upload-artifact@v4
+        with:
+          name: red-base-${{ github.run_id }}
+          path: |
+            apps/android/app/build/test-results/testPlayDebugUnitTest
+            apps/android/app/build/reports/tests/testPlayDebugUnitTest
+            ${{ runner.temp }}/red-test.log
