@@ -8,7 +8,7 @@ permissions:
 
 env:
   BASE_SHA: 2472b0cf223c48a1e92cdb688cf6d4e2bfe524a0
-  HEAD_SHA: 882b28b51f29402bbd0da9aa6a867ff83f64d4f9
+  HEAD_SHA: 48b3f1dd0f9f066d5b234bbac1d9d251260e9849
   TEST_FILE: apps/android/app/src/test/java/ai/openclaw/app/ui/chat/ChatTimelineTest.kt
 
 jobs:
