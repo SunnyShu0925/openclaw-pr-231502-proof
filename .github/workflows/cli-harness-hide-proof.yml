@@ -69,7 +69,7 @@ jobs:
           done
 
       - name: Upload green proof
-        if: always
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: green-head-${{ github.run_id }}
@@ -152,7 +152,7 @@ jobs:
           done
 
       - name: Upload red proof
-        if: always
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: red-base-${{ github.run_id }}
