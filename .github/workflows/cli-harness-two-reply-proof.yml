@@ -1,0 +1,151 @@
+name: cli-harness-two-reply-proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FIXTURE_FILE: apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt
+  APP_PACKAGE: ai.openclaw.app.debug
+  ACTIVITY_COMPONENT: ai.openclaw.app.debug/ai.openclaw.app.MainActivity
+
+jobs:
+  capture:
+    name: native chat screenshot (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: main
+            repo: openclaw/openclaw
+            sha: ed62711a9ec31c4e881c34430c47eee2a792dc2c
+          - arm: prevhead
+            repo: SunnyShu0925/openclaw
+            sha: 48b3f1dd0f9f066d5b234bbac1d9d251260e9849
+          - arm: fixhead
+            repo: SunnyShu0925/openclaw
+            sha: f1975cec0578072f8db97d52702c83d0fc246d39
+    steps:
+      - name: Checkout target revision at exact SHA
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch fixture injection patch from proof tooling
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 https://github.com/SunnyShu0925/openclaw-pr-231502-proof.git main
+          git show FETCH_HEAD:proof/inject-two-reply-fixture.patch > "$RUNNER_TEMP/inject.patch"
+          wc -l "$RUNNER_TEMP/inject.patch"
+
+      - name: Verify exact checkout and expected fix presence per arm
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          git log -1 --format='%H %an %s'
+          has_boundary=no
+          if grep -q 'isHiddenHarnessContext' apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatTimeline.kt; then
+            has_boundary=yes
+          fi
+          echo "has_boundary=$has_boundary arm=${{ matrix.arm }}"
+          if [ "${{ matrix.arm }}" = "fixhead" ] && [ "$has_boundary" != "yes" ]; then
+            echo "ERROR: fixhead missing boundary transfer"; exit 1
+          fi
+          if [ "${{ matrix.arm }}" != "fixhead" ] && [ "$has_boundary" != "no" ]; then
+            echo "ERROR: ${{ matrix.arm }} unexpectedly carries the boundary transfer"; exit 1
+          fi
+
+      - name: Apply controlled two-reply cli_harness_context fixture
+        run: |
+          set -euo pipefail
+          git apply --check "$RUNNER_TEMP/inject.patch"
+          git apply "$RUNNER_TEMP/inject.patch"
+          git --no-pager diff --stat
+          grep -n 'cli_harness_context' "$FIXTURE_FILE"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: off
+          install-bun: "true"
+
+      - name: Install mobile release dependencies
+        run: node scripts/install-mobile-release-dependencies.mjs
+
+      - name: Setup Android toolchain with screenshot emulator (KVM)
+        id: android-toolchain
+        uses: ./.github/actions/setup-android-toolchain
+        with:
+          cache-mode: "off"
+          install-screenshot-emulators: "true"
+          install-native-deps: "true"
+
+      - name: Build Play debug APK
+        working-directory: apps/android
+        env:
+          JAVA_HOME: ${{ steps.android-toolchain.outputs.gradle-java-home }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:assemblePlayDebug
+
+      - name: Boot emulator and capture native chat screen
+        working-directory: apps/android
+        env:
+          JAVA_HOME: ${{ steps.android-toolchain.outputs.gradle-java-home }}
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          export PATH="${ANDROID_SDK_ROOT}/emulator:${ANDROID_SDK_ROOT}/platform-tools:${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin:$PATH"
+          adb start-server
+          avd="OpenClaw_Proof_${ARM}"
+          sis="system-images;android-36;google_apis;x86_64"
+          echo "no" | avdmanager create avd --force --name "$avd" --package "$sis" --device pixel_2 >/dev/null
+          emulator -avd "$avd" -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/emulator.pid"
+          adb wait-for-device
+          timeout 360 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 3; done'
+          adb shell input keyevent 82 || true
+          adb shell svc power stayon true || true
+          adb shell wm dismiss-keyguard || true
+          apk="$(find app/build/outputs/apk/play/debug -maxdepth 1 -name '*-play-debug.apk' | sort | tail -n 1)"
+          test -n "$apk"
+          adb install -r "$apk"
+          adb shell pm grant "$APP_PACKAGE" android.permission.RECORD_AUDIO || true
+          adb shell am force-stop "$APP_PACKAGE" || true
+          adb shell am start -W -n "$ACTIVITY_COMPONENT" \
+            --ez openclaw.screenshotMode true --es openclaw.screenshotScene chat
+          sleep 12
+          out="$RUNNER_TEMP/native-chat-${ARM}.png"
+          adb exec-out screencap -p > "$out"
+          python3 - "$out" <<'PY'
+          import sys, struct
+          p = sys.argv[1]
+          d = open(p, "rb").read()
+          assert d[:8] == b"\x89PNG\r\n\x1a\n", "not PNG: %r" % d[:8]
+          w, h = struct.unpack(">II", d[16:24])
+          assert w > 200 and h > 400, "unexpected size %dx%d" % (w, h)
+          print("png_ok %dx%d bytes=%d" % (w, h, len(d)))
+          PY
+          adb exec-out uiautomator dump /dev/tty 2>/dev/null | grep -o 'text="[^"]*"' > "$RUNNER_TEMP/nodes-${ARM}.txt" || true
+          echo "=== continuation / replies / restart nodes ($ARM) ==="
+          grep -iE "continued from a previous|First imported reply|Second imported reply|Gateway restarted" "$RUNNER_TEMP/nodes-${ARM}.txt" || true
+          adb shell am force-stop "$APP_PACKAGE" || true
+          kill "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null || true
+
+      - name: Upload native chat screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-two-reply-${{ matrix.arm }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/native-chat-${{ matrix.arm }}.png
+            ${{ runner.temp }}/nodes-${{ matrix.arm }}.txt
+            ${{ runner.temp }}/emulator.log
+          if-no-files-found: warn
