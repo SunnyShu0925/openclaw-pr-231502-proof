@@ -1,0 +1,161 @@
+name: harness-boundary-proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PREV_SHA: 48b3f1dd0f9f066d5b234bbac1d9d251260e9849
+  FIX_SHA: f1975cec0578072f8db97d52702c83d0fc246d39
+  TEST_FILE: apps/android/app/src/test/java/ai/openclaw/app/ui/chat/ChatTimelineTest.kt
+  SRC_FILE: apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatTimeline.kt
+  TEST_NAME: ai.openclaw.app.ui.chat.ChatTimelineTest.hiddenHarnessContextKeepsCompletedWorkBoundaryBetweenTextReplies
+
+jobs:
+  red-previous-head:
+    name: red (previous head hides row but drops boundary)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout previous head at exact SHA
+        uses: actions/checkout@v4
+        with:
+          repository: SunnyShu0925/openclaw
+          ref: ${{ env.PREV_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify previous head lacks the boundary transfer
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PREV_SHA"
+          git log -1 --format='%H %an %s'
+          if grep -q 'isHiddenHarnessContext' "$SRC_FILE"; then
+            echo "ERROR: previous head already has the boundary transfer"; exit 1
+          fi
+
+      - name: Overlay fixed test file (production code untouched)
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 https://github.com/SunnyShu0925/openclaw.git "$FIX_SHA"
+          git show "$FIX_SHA:$TEST_FILE" > "$TEST_FILE"
+          grep -n 'hiddenHarnessContextKeepsCompletedWorkBoundaryBetweenTextReplies' "$TEST_FILE"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Android toolchain
+        id: android-toolchain
+        uses: ./.github/actions/setup-android-toolchain
+        with:
+          cache-mode: "off"
+          install-native-deps: "true"
+
+      - name: Run boundary test on previous head, expect failure
+        working-directory: apps/android
+        env:
+          JAVA_HOME: ${{ steps.android-toolchain.outputs.gradle-java-home }}
+        run: |
+          set -euo pipefail
+          set +e
+          ./gradlew --no-daemon :app:testPlayDebugUnitTest --tests "$TEST_NAME" \
+            2>&1 | tee "$RUNNER_TEMP/red-test.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "gradle exit=$rc"
+          if [ "$rc" -eq 0 ]; then
+            echo "ERROR: boundary test passed on previous head, expected failure"; exit 1
+          fi
+
+      - name: Summarize red results
+        if: always()
+        run: |
+          set -euo pipefail
+          report_dir=apps/android/app/build/test-results/testPlayDebugUnitTest
+          ls -la "$report_dir" || true
+          for f in "$report_dir"/TEST-*.xml; do
+            [ -f "$f" ] || continue
+            echo "== $f"; head -3 "$f"
+          done
+
+      - name: Upload red proof
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: boundary-red-${{ github.run_id }}
+          path: |
+            apps/android/app/build/test-results/testPlayDebugUnitTest
+            ${{ runner.temp }}/red-test.log
+
+  green-fixed-head:
+    name: green (fixed head keeps boundary)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout fixed head at exact SHA
+        uses: actions/checkout@v4
+        with:
+          repository: SunnyShu0925/openclaw
+          ref: ${{ env.FIX_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify fixed head carries the boundary transfer
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FIX_SHA"
+          git log -1 --format='%H %an %s'
+          grep -n 'isHiddenHarnessContext' "$SRC_FILE"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Android toolchain
+        id: android-toolchain
+        uses: ./.github/actions/setup-android-toolchain
+        with:
+          cache-mode: "off"
+          install-native-deps: "true"
+
+      - name: Run ChatTimelineTest on fixed head
+        working-directory: apps/android
+        env:
+          JAVA_HOME: ${{ steps.android-toolchain.outputs.gradle-java-home }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:testPlayDebugUnitTest \
+            --tests 'ai.openclaw.app.ui.chat.ChatTimelineTest' \
+            2>&1 | tee "$RUNNER_TEMP/green-test.log"
+
+      - name: Summarize green results
+        if: always()
+        run: |
+          set -euo pipefail
+          report_dir=apps/android/app/build/test-results/testPlayDebugUnitTest
+          ls -la "$report_dir" || true
+          for f in "$report_dir"/TEST-*.xml; do
+            [ -f "$f" ] || continue
+            echo "== $f"; head -3 "$f"
+          done
+
+      - name: Upload green proof
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: boundary-green-${{ github.run_id }}
+          path: |
+            apps/android/app/build/test-results/testPlayDebugUnitTest
+            apps/android/app/build/reports/tests/testPlayDebugUnitTest
+            ${{ runner.temp }}/green-test.log
