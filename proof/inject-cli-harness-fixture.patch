@@ -1,0 +1,44 @@
+diff --git a/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt b/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt
+index af9cc4ab4b7..18e7988b0ab 100644
+--- a/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt
++++ b/apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotFixture.kt
+@@ -919,6 +919,39 @@ internal object AndroidScreenshotFixture {
+               },
+           ),
+         )
++        add(
++          chatMessage(
++            "user",
++            "Can you confirm the release checklist is complete?",
++            1_783_555_340_000,
++          ),
++        )
++        add(
++          chatMessage(
++            role = "user",
++            content =
++              "[System] This session is being continued from a previous conversation that ran out of context. " +
++                "The conversation summary is below: the Android release still needs two review follow-ups and one " +
++                "localization pass, and the changelog draft becomes ready for review once those land.",
++            timestamp = 1_783_555_341_000,
++            provenanceSourceTool = "cli_harness_context",
++          ),
++        )
++        add(
++          chatMessage(
++            role = "user",
++            content = "[System] Gateway restarted during the Android release update.",
++            timestamp = 1_783_555_342_000,
++            provenanceSourceTool = "restart-sentinel",
++          ),
++        )
++        add(
++          chatMessage(
++            role = "assistant",
++            content = "Yes - all checks pass. You are clear to tag the release.",
++            timestamp = 1_783_555_343_000,
++          ),
++        )
+       }
+       putJsonObject("sessionInfo") {
+         put("key", JsonPrimitive(mainSessionKey))
